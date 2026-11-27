@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 
+import static com.cubetrek.upload.garminconnect.GarminOAuth2TokenService.blank;
+
 @Component
 public class GarminNewFileEventListener implements ApplicationListener<GarminNewFileEventListener.OnEvent> {
     private static final Logger logger = LoggerFactory.getLogger(GarminNewFileEventListener.class);
@@ -36,24 +38,31 @@ public class GarminNewFileEventListener implements ApplicationListener<GarminNew
     public void onApplicationEvent(OnEvent event) { downloadFile(event); }
 
     public void downloadFile(OnEvent event) {
-        String auth = event.authenticationProtocol();
         UserThirdpartyConnect connection = event.garminUserid != null
                 ? repository.findByGarminUserid(event.garminUserid)
                 : repository.findByGarminUseraccesstoken(event.legacyAccessToken);
         if (connection == null) {
-            logger.error("Garmin activity download failed: unknown connected account for activity {}, auth={}", event.activityId, auth);
+            logger.error("Garmin activity download failed: unknown connected account for activity {}, identity={}",
+                    event.activityId, event.identityType());
             return;
         }
+        // Legacy notifications can outlive migration. The saved connection, not the lookup key, selects authentication.
+        boolean useOAuth2 = event.garminUserid != null
+                || !blank(connection.getGarminOauth2RefreshToken())
+                || !blank(connection.getGarminOauth2AccessToken())
+                || connection.getGarminOauth2MigrationCompletedAt() != null
+                || connection.isGarminOauth2ReconnectRequired();
+        String auth = useOAuth2 ? "OAuth2" : "OAuth1";
         if (!connection.isGarminEnabled()) {
             logger.info("Garmin activity ignored: permission disabled, connection={}, auth={}", connection.getId(), auth);
             return;
         }
         try {
             downloader.validate(event.callbackURL);
-            byte[] file = downloadWithRetry(connection, event);
+            byte[] file = downloadWithRetry(connection, event, useOAuth2);
             UploadResponse result = storage.store(connection.getUser(), file, "garmin-push_" + event.activityId + "." + event.fileType);
-            logger.info("Garmin Connect activity download successful: user={}, track={}, auth={}",
-                    connection.getUser().getId(), result.getTrackID(), auth);
+            logger.info("Garmin Connect activity download successful: user={}, track={}, auth={}, identity={}",
+                    connection.getUser().getId(), result.getTrackID(), auth, event.identityType());
         } catch (ExceptionHandling.FileNotAccepted e) {
             logger.info("Garmin Connect activity ignored: user={}, activity={}, reason={}, auth={}",
                     connection.getUser().getId(), event.activityId, e.msg, auth);
@@ -68,16 +77,17 @@ public class GarminNewFileEventListener implements ApplicationListener<GarminNew
         }
     }
 
-    private byte[] downloadWithRetry(UserThirdpartyConnect connection, OnEvent event) throws IOException, InterruptedException {
+    private byte[] downloadWithRetry(UserThirdpartyConnect connection, OnEvent event, boolean useOAuth2) throws IOException, InterruptedException {
         for (int attempt = 1; ; attempt++) {
             try {
-                String bearer = event.garminUserid == null ? null : tokens.getValidAccessToken(connection.getId());
+                String bearer = useOAuth2 ? tokens.getValidAccessToken(connection.getId()) : null;
+                if (useOAuth2 && blank(bearer)) throw new IOException("Garmin OAuth 2 access token is missing");
                 return downloader.download(event.callbackURL, bearer, connection.getGarminUseraccesstoken(), connection.getGarminUseraccesstokenSecret());
             } catch (IOException e) {
                 if (attempt >= 3 || (e instanceof GarminActivityDownloader.DownloadException failure && !failure.retryable())
                         || (e instanceof GarminApiClient.ApiException failure && failure.status() != 429 && failure.status() < 500)) throw e;
                 logger.warn("Retrying Garmin activity download: connection={}, attempt={}, auth={}",
-                        connection.getId(), attempt, event.authenticationProtocol());
+                        connection.getId(), attempt, useOAuth2 ? "OAuth2" : "OAuth1");
                 pauseBeforeRetry(attempt);
             }
         }
@@ -102,7 +112,7 @@ public class GarminNewFileEventListener implements ApplicationListener<GarminNew
             this.fileType = fileType;
         }
 
-        private String authenticationProtocol() { return garminUserid == null ? "OAuth1" : "OAuth2"; }
+        private String identityType() { return garminUserid == null ? "userAccessToken" : "userId"; }
 
         @Override
         public String toString() { return "GarminActivityNotification[redacted]"; }

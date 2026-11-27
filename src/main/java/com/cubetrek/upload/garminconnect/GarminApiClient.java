@@ -61,10 +61,6 @@ public class GarminApiClient {
         return clientId;
     }
 
-    public String userIdOAuth1(String token, String secret) throws IOException {
-        return requiredText(oauth1("GET", "id", token, secret), "userId");
-    }
-
     public GarminTokens exchangeOAuth1(String token, String secret) throws IOException {
         Instant requestedAt = Instant.now();
         return tokens(oauth1("POST", "token-exchange", token, secret), requestedAt);

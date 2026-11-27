@@ -18,17 +18,6 @@ public class GarminConnectionService {
     }
 
     @Transactional
-    public void linkOAuth1(Users user, String userId, String accessToken, String secret) {
-        UserThirdpartyConnect connection = connectionFor(user, userId);
-        GarminTokens.clear(connection);
-        connection.setGarminUserid(userId);
-        connection.setGarminUseraccesstoken(accessToken);
-        connection.setGarminUseraccesstokenSecret(secret);
-        connection.setGarminEnabled(true);
-        repository.saveAndFlush(connection);
-    }
-
-    @Transactional
     public void linkOAuth2(Users user, String userId, GarminTokens tokens, boolean activityExportAllowed) {
         UserThirdpartyConnect connection = connectionFor(user, userId);
         GarminTokens.clear(connection);

@@ -1,6 +1,6 @@
 # Garmin OAuth 1 User-ID Backfill
 
-Last reviewed: 2026-10-11. Run this **before** exchanging existing users' OAuth 1 tokens.
+Last reviewed: 2026-11-27. Run this **before** exchanging existing users' OAuth 1 tokens.
 
 `scripts/backfill_garmin_user_ids.py` queries
 `GET https://apis.garmin.com/partner-gateway/rest/user/id` using each user's existing
@@ -8,8 +8,9 @@ OAuth 1 credentials and saves the result to `user_thirdparty_connect.garmin_user
 This does not exchange tokens or switch the app to OAuth 2. The endpoint was already
 successfully used with this installation's OAuth 1 credentials before migration.
 
-New OAuth 1 signups now fetch and save the same ID automatically. Existing records
-still need a backfill. The script includes connections with nonempty OAuth 1 token
+New connections now use OAuth 2 and fetch and save the ID automatically. This script
+is only for existing OAuth 1 records missing that ID, not new signups. It includes
+connections with nonempty OAuth 1 token
 and token-secret fields and a missing/empty Garmin ID, **even if `garmin_enabled`
 is false**: permission opt-out does not necessarily revoke the token. Older disabled
 records may instead be revoked; investigate failures rather than forcing an ID.

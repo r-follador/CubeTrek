@@ -102,7 +102,7 @@ public class GarminpingController {
         if (userId == null && legacyAccessToken == null) {
             throw new IllegalArgumentException("notification omitted userId or userAccessToken");
         }
-        // OAuth 1 notifications can include both identifiers. Keep using the access token until Garmin removes it.
+        // Keep legacy account lookup while this field exists; the listener independently selects download authentication.
         return legacyAccessToken != null
                 ? new GarminIdentity(null, legacyAccessToken)
                 : new GarminIdentity(userId, null);

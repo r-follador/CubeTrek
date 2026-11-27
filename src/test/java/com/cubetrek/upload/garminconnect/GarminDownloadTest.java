@@ -3,6 +3,7 @@ package com.cubetrek.upload.garminconnect;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.cubetrek.ExceptionHandling;
 import com.cubetrek.database.UserThirdpartyConnect;
 import com.cubetrek.database.UserThirdpartyConnectRepository;
@@ -13,14 +14,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -70,6 +74,118 @@ class GarminDownloadTest {
         assertFalse(messages().contains("oauth1"));
         verify(fixture.downloader).download(CALLBACK, bearer, "oauth1", "secret");
         if (!oauth2) verifyNoInteractions(fixture.tokens);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"legacy-token-only", "legacy-with-user-id", "user-id-only"})
+    void migratedAccountUsesOauth2ForLegacyAndNewNotifications(String format) throws Exception {
+        var fixture = new Fixture();
+        fixture.connection.setGarminOauth2AccessToken("expired-access");
+        fixture.connection.setGarminOauth2AccessTokenExpiresAt(Instant.now().minusSeconds(3600));
+        fixture.connection.setGarminOauth2RefreshToken("private-refresh-token");
+        fixture.connection.setGarminOauth2MigrationCompletedAt(Instant.now());
+        when(fixture.tokens.getValidAccessToken(7L)).thenReturn("fresh-bearer");
+        byte[] fit = {1, 2};
+        when(fixture.downloader.download(CALLBACK, "fresh-bearer", "oauth1", "secret")).thenReturn(fit);
+        var upload = new UploadResponse();
+        upload.setTrackID(1234L);
+        when(fixture.storage.store(fixture.user, fit, "garmin-push_123.FIT")).thenReturn(upload);
+
+        var mapper = new ObjectMapper();
+        var payload = mapper.createObjectNode();
+        var activity = payload.putArray("activityFiles").addObject();
+        activity.put("activityId", 123).put("callbackURL", CALLBACK).put("fileType", "FIT");
+        if (!format.equals("legacy-token-only")) activity.put("userId", "stable-id");
+        if (!format.equals("user-id-only")) activity.put("userAccessToken", "oauth1");
+        ApplicationEventPublisher publisher = event -> fixture.listener.downloadFile((GarminNewFileEventListener.OnEvent) event);
+
+        var response = new GarminpingController(publisher, mapper).uploadFile(mapper.writeValueAsString(payload));
+
+        assertEquals(200, response.getStatusCode().value());
+        verify(fixture.tokens).getValidAccessToken(7L);
+        verify(fixture.downloader).download(CALLBACK, "fresh-bearer", "oauth1", "secret");
+        verify(fixture.downloader, never()).download(anyString(), isNull(), any(), any());
+        verify(fixture.storage).store(fixture.user, fit, "garmin-push_123.FIT");
+        String identity = format.equals("user-id-only") ? "userId" : "userAccessToken";
+        assertTrue(messages().contains("activity download successful: user=42, track=1234, auth=OAuth2, identity=" + identity));
+        if (format.equals("user-id-only")) {
+            verify(fixture.repository).findByGarminUserid("stable-id");
+        } else {
+            verify(fixture.repository).findByGarminUseraccesstoken("oauth1");
+        }
+        assertFalse(messages().contains(CALLBACK));
+        assertFalse(messages().contains("private-refresh-token"));
+        assertFalse(messages().contains("fresh-bearer"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"access-token", "refresh-token", "migration-completed", "reconnect-required"})
+    void oauth2StateDoesNotFallBackToOauth1WhenTokenAcquisitionFails(String state) throws Exception {
+        var fixture = new Fixture();
+        switch (state) {
+            case "access-token" -> fixture.connection.setGarminOauth2AccessToken("access");
+            case "refresh-token" -> fixture.connection.setGarminOauth2RefreshToken("refresh");
+            case "migration-completed" -> fixture.connection.setGarminOauth2MigrationCompletedAt(Instant.now());
+            case "reconnect-required" -> fixture.connection.setGarminOauth2ReconnectRequired(true);
+            default -> throw new IllegalArgumentException(state);
+        }
+        when(fixture.tokens.getValidAccessToken(7L)).thenThrow(new GarminApiClient.ApiException(400, true));
+
+        fixture.listener.downloadFile(fixture.event(null, "oauth1"));
+
+        verify(fixture.tokens).getValidAccessToken(7L);
+        verify(fixture.downloader, never()).download(any(), any(), any(), any());
+        verifyNoInteractions(fixture.storage);
+        assertTrue(messages().contains("errorType=ApiException, auth=OAuth2"));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    void missingBearerCannotCauseTheDownloaderToSignWithOauth1(String bearer) throws Exception {
+        var fixture = new Fixture();
+        fixture.connection.setGarminOauth2RefreshToken("refresh");
+        when(fixture.tokens.getValidAccessToken(7L)).thenReturn(bearer);
+
+        fixture.listener.downloadFile(fixture.event(null, "oauth1"));
+
+        verify(fixture.downloader, never()).download(any(), any(), any(), any());
+        verifyNoInteractions(fixture.storage);
+        assertTrue(messages().contains("errorType=IOException, auth=OAuth2"));
+    }
+
+    @Test
+    void rejectedBearerDownloadDoesNotRetryWithLegacyCredentials() throws Exception {
+        var fixture = new Fixture();
+        fixture.connection.setGarminOauth2RefreshToken("refresh");
+        when(fixture.tokens.getValidAccessToken(7L)).thenReturn("bearer");
+        when(fixture.downloader.download(CALLBACK, "bearer", "oauth1", "secret"))
+                .thenThrow(new GarminActivityDownloader.DownloadException(401));
+
+        fixture.listener.downloadFile(fixture.event(null, "oauth1"));
+
+        verify(fixture.downloader).download(CALLBACK, "bearer", "oauth1", "secret");
+        verify(fixture.downloader, never()).download(anyString(), isNull(), any(), any());
+        verify(fixture.listener, never()).pauseBeforeRetry(anyInt());
+        verifyNoInteractions(fixture.storage);
+        assertTrue(messages().contains("errorType=DownloadException, auth=OAuth2"));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    void backfilledUserIdWithoutOauth2CredentialsStillUsesOauth1(String emptyToken) throws Exception {
+        var fixture = new Fixture();
+        fixture.connection.setGarminOauth2AccessToken(emptyToken);
+        fixture.connection.setGarminOauth2RefreshToken(emptyToken);
+        byte[] fit = {1, 2};
+        when(fixture.downloader.download(CALLBACK, null, "oauth1", "secret")).thenReturn(fit);
+        when(fixture.storage.store(fixture.user, fit, "garmin-push_123.FIT")).thenReturn(new UploadResponse());
+
+        fixture.listener.downloadFile(fixture.event(null, "oauth1"));
+
+        verifyNoInteractions(fixture.tokens);
+        verify(fixture.downloader).download(CALLBACK, null, "oauth1", "secret");
+        assertTrue(messages().contains("auth=OAuth1, identity=userAccessToken"));
     }
 
     @Test

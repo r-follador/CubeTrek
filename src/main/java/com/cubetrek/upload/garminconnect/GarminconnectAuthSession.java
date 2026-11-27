@@ -1,7 +1,5 @@
 package com.cubetrek.upload.garminconnect;
 
-import oauth.signpost.OAuthConsumer;
-import oauth.signpost.OAuthProvider;
 import org.springframework.context.annotation.Scope;
 import org.springframework.context.annotation.ScopedProxyMode;
 import org.springframework.stereotype.Component;
@@ -22,21 +20,9 @@ public class GarminconnectAuthSession {
     private static final Duration LIFETIME = Duration.ofMinutes(10);
     private Pending pending;
 
-    public synchronized void beginOAuth1(Long userId, OAuthConsumer consumer, OAuthProvider provider) {
-        pending = new Pending(userId, Instant.now(), consumer, provider, null, null, null);
-    }
-
     public synchronized Pending beginOAuth2(Long userId, String redirectUri) {
-        pending = new Pending(userId, Instant.now(), null, null, random(), random(), redirectUri);
+        pending = new Pending(userId, Instant.now(), random(), random(), redirectUri);
         return pending;
-    }
-
-    public synchronized Pending consumeOAuth1(Long userId, String token) {
-        Pending result = consume(userId);
-        if (result.consumer == null || token == null || !Objects.equals(result.consumer.getToken(), token)) {
-            throw new IllegalArgumentException("Invalid Garmin OAuth 1 callback");
-        }
-        return result;
     }
 
     public synchronized Pending consumeOAuth2(Long userId, String state) {
@@ -64,8 +50,7 @@ public class GarminconnectAuthSession {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    public record Pending(Long userId, Instant createdAt, OAuthConsumer consumer, OAuthProvider provider,
-                          String state, String verifier, String redirectUri) {
+    public record Pending(Long userId, Instant createdAt, String state, String verifier, String redirectUri) {
         public String challenge() {
             try {
                 return Base64.getUrlEncoder().withoutPadding().encodeToString(
