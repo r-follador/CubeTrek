@@ -26,14 +26,6 @@ public interface UserThirdpartyConnectRepository extends JpaRepository<UserThird
 
     @Query("""
             select c.id from UserThirdpartyConnect c
-            where c.garminUseraccesstoken is not null and c.garminUseraccesstoken <> ''
-              and c.garminOauth2MigrationCompletedAt is null
-            order by c.id
-            """)
-    List<Long> findGarminMigrationCandidates();
-
-    @Query("""
-            select c.id from UserThirdpartyConnect c
             where c.garminOauth2RefreshToken is not null and c.garminOauth2RefreshToken <> ''
               and c.garminOauth2ReconnectRequired = false
               and (c.garminOauth2RefreshTokenExpiresAt is null or c.garminOauth2RefreshTokenExpiresAt <= :threshold)
